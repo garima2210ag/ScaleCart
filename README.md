@@ -221,3 +221,45 @@ Execute:
 ### Current Limitations
 
 These benchmarks represent a local, single-process, in-memory backend. Database persistence, distributed concurrency control, request idempotency and production deployment are planned for subsequent development phases.
+## Warehouse Allocation REST API
+
+ScaleCart exposes its greedy warehouse allocation engine through REST endpoints, enabling distance-based fulfillment across multiple warehouses.
+
+### Warehouse Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | /warehouses | Retrieve warehouse inventory |
+| GET | /warehouses/stock/{id} | Retrieve aggregate product stock |
+| POST | /warehouses/allocate | Allocate inventory across warehouses |
+
+### Implementation Features
+
+- Greedy nearest-warehouse allocation using a min-heap.
+- Thread-safe warehouse inventory management using mutexes.
+- Multi-warehouse order fulfillment.
+- All-or-nothing stock allocation.
+- Distance-weighted fulfillment cost calculation.
+- JSON request validation and HTTP error handling.
+- Worst-case allocation time complexity of O(W log W), where W is the number of warehouses.
+
+### Allocation Example
+
+For a request of 10 headphones:
+
+| Warehouse | Distance | Allocated Quantity |
+|---|---:|---:|
+| Warehouse A | 10 km | 5 |
+| Warehouse B | 25 km | 5 |
+| Warehouse C | 60 km | 0 |
+
+- Initial stock: 75 units
+- Allocated quantity: 10 units
+- Verified final stock: 65 units
+- Expected optimized cost score: 175 unit-km
+- Distant-warehouse baseline: 600 unit-km
+- Simulated cost reduction: 70.83%
+
+### Current Limitations
+
+Warehouse inventory and customer order inventory are currently maintained independently. Both are stored in memory and reset upon server restart. Database-backed integration is planned for the next development phase.

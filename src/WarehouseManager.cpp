@@ -1,30 +1,41 @@
+
 #include "WarehouseManager.h"
 
 #include <iostream>
 #include <queue>
 #include <algorithm>
 #include <utility>
+#include <functional>
 
 using namespace std;
 
+
+// Add a new warehouse
 bool WarehouseManager::addWarehouse(
-    const Warehouse& warehouse) {
+    const Warehouse& warehouse
+) {
 
     lock_guard<mutex> lock(warehouseMutex);
 
-    if (warehouse.warehouseId <= 0 ||
+    if (
+        warehouse.warehouseId <= 0 ||
         warehouse.name.empty() ||
-        warehouse.distance < 0) {
+        warehouse.distance < 0
+    ) {
         return false;
     }
 
+    // Validate product inventory
     for (const auto& entry : warehouse.stock) {
+
         if (entry.first <= 0 || entry.second < 0) {
             return false;
         }
     }
 
+    // Prevent duplicate warehouse IDs
     for (const auto& w : warehouses) {
+
         if (w.warehouseId == warehouse.warehouseId) {
             return false;
         }
@@ -35,6 +46,8 @@ bool WarehouseManager::addWarehouse(
     return true;
 }
 
+
+// Display warehouse inventory
 void WarehouseManager::displayWarehouses() const {
 
     lock_guard<mutex> lock(warehouseMutex);
@@ -46,23 +59,30 @@ void WarehouseManager::displayWarehouses() const {
         cout << "\nWarehouse ID: "
              << warehouse.warehouseId;
 
-        cout << "\nName: " << warehouse.name;
+        cout << "\nName: "
+             << warehouse.name;
 
         cout << "\nDistance: "
              << warehouse.distance << " km\n";
 
         for (const auto& entry : warehouse.stock) {
-            cout << "Product ID: " << entry.first
-                 << " | Stock: " << entry.second
-                 << endl;
+
+            cout << "Product ID: "
+                 << entry.first
+                 << " | Stock: "
+                 << entry.second << endl;
         }
 
         cout << "---------------------------\n";
     }
 }
 
+
+// Greedy warehouse allocation
 vector<Allocation> WarehouseManager::allocateOrder(
-    int productId, int quantity) {
+    int productId,
+    int quantity
+) {
 
     lock_guard<mutex> lock(warehouseMutex);
 
@@ -72,6 +92,7 @@ vector<Allocation> WarehouseManager::allocateOrder(
         return allocations;
     }
 
+    // Verify total available stock
     long long totalAvailable = 0;
 
     for (const auto& warehouse : warehouses) {
@@ -79,16 +100,17 @@ vector<Allocation> WarehouseManager::allocateOrder(
         auto it = warehouse.stock.find(productId);
 
         if (it != warehouse.stock.end()) {
+
             totalAvailable += it->second;
         }
     }
 
-    // Reject before modifying any inventory.
+    // Reject if the complete order cannot be fulfilled
     if (totalAvailable < quantity) {
         return allocations;
     }
 
-    // Min-heap: distance, warehouse index.
+    // Min-heap: distance, warehouse index
     using Entry = pair<int, size_t>;
 
     priority_queue<
@@ -101,11 +123,14 @@ vector<Allocation> WarehouseManager::allocateOrder(
 
         auto it = warehouses[i].stock.find(productId);
 
-        if (it != warehouses[i].stock.end() &&
-            it->second > 0) {
+        if (
+            it != warehouses[i].stock.end() &&
+            it->second > 0
+        ) {
 
             minHeap.push({
-                warehouses[i].distance, i
+                warehouses[i].distance,
+                i
             });
         }
     }
@@ -114,7 +139,7 @@ vector<Allocation> WarehouseManager::allocateOrder(
 
     vector<pair<size_t, int>> plannedUpdates;
 
-    // Prepare the allocation plan first.
+    // Allocate from nearest warehouses first
     while (remaining > 0 && !minHeap.empty()) {
 
         size_t index = minHeap.top().second;
@@ -135,17 +160,19 @@ vector<Allocation> WarehouseManager::allocateOrder(
         });
 
         plannedUpdates.push_back({
-            index, allocated
+            index,
+            allocated
         });
 
         remaining -= allocated;
     }
 
+    // Prevent partial fulfillment
     if (remaining != 0) {
         return {};
     }
 
-    // Commit only after the complete plan is ready.
+    // Apply stock updates only after successful planning
     for (const auto& update : plannedUpdates) {
 
         warehouses[update.first]
@@ -155,8 +182,11 @@ vector<Allocation> WarehouseManager::allocateOrder(
     return allocations;
 }
 
+
+// Retrieve total stock across warehouses
 int WarehouseManager::getTotalStock(
-    int productId) const {
+    int productId
+) const {
 
     lock_guard<mutex> lock(warehouseMutex);
 
@@ -167,9 +197,21 @@ int WarehouseManager::getTotalStock(
         auto it = warehouse.stock.find(productId);
 
         if (it != warehouse.stock.end()) {
+
             total += it->second;
         }
     }
 
     return static_cast<int>(total);
 }
+
+
+// Retrieve a thread-safe warehouse snapshot
+vector<Warehouse>
+WarehouseManager::getAllWarehouses() const {
+
+    lock_guard<mutex> lock(warehouseMutex);
+
+    return warehouses;
+}
+
