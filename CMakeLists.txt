@@ -70,3 +70,15 @@ set_tests_properties(
     InventoryTests WarehouseTests
     PROPERTIES TIMEOUT 30
 )
+# ScaleCart REST API Server
+
+find_package(Drogon CONFIG REQUIRED)
+
+add_executable(scalecart_api
+    src/ApiServer.cpp
+)
+
+target_link_libraries(scalecart_api PRIVATE
+    scalecart_core
+    Drogon::Drogon
+)

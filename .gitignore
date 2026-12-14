@@ -8,3 +8,7 @@ build-release/
 *.log
 .env
 .vscode/
+# Python cache files
+__pycache__/
+*.pyc
+.venv/
