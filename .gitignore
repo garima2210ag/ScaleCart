@@ -1,0 +1,10 @@
+build/
+build-release/
+*.exe
+*.o
+*.obj
+*.a
+*.dll
+*.log
+.env
+.vscode/
