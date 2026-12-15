@@ -1,0 +1,65 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: scalecart-compose-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: scalecart
+      POSTGRES_USER: scalecart_admin
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set admin password}
+      SCALECART_DB_PASSWORD: ${SCALECART_DB_PASSWORD:?Set application password}
+
+    ports:
+      - "127.0.0.1:5433:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database:/opt/scalecart/database:ro
+      - ./database/init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scalecart_admin -d scalecart"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: scalecart-compose-redis
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:6380:6379"
+
+    volumes:
+      - redis_data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: scalecart-compose-rabbitmq
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:

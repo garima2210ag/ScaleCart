@@ -1,12 +1,125 @@
+#include "DatabaseManager.h"
 
 #include <utility>
 #include <sstream>
-#include "DatabaseManager.h"
-
 #include <cstdlib>
 #include <stdexcept>
 
 using namespace drogon::orm;
+
+namespace {
+
+DatabaseProduct readProduct(const Row& row) {
+    return DatabaseProduct{
+        row["product_id"].as<int>(),
+        row["name"].as<std::string>(),
+        row["price_in_paise"].as<long long>(),
+        row["total_stock"].as<long long>()
+    };
+}
+
+Json::Value parseJsonResult(const Result& result) {
+    if (result.empty()) {
+        throw std::runtime_error("Database returned no result");
+    }
+
+    Json::Value response;
+    Json::CharReaderBuilder builder;
+    std::istringstream stream(
+        result[0]["result"].as<std::string>()
+    );
+
+    std::string errors;
+
+    if (!Json::parseFromStream(
+            builder, stream, &response, &errors)) {
+        throw std::runtime_error("Failed to parse database response");
+    }
+
+    return response;
+}
+
+auto databaseError(DatabaseManager::ErrorCallback onError) {
+    return [onError](const DrogonDbException& error) {
+        onError(std::make_exception_ptr(
+            std::runtime_error(error.base().what())
+        ));
+    };
+}
+
+auto orderResult(
+    DatabaseManager::OrderCallback onSuccess,
+    DatabaseManager::ErrorCallback onError
+) {
+    return [onSuccess, onError](const Result& result) {
+        Json::Value response;
+
+        try {
+            response = parseJsonResult(result);
+
+            if (!response.isObject() ||
+                !response.isMember("success") ||
+                !response["success"].isBool()) {
+                throw std::runtime_error(
+                    "Invalid order response structure"
+                );
+            }
+
+        } catch (...) {
+            onError(std::current_exception());
+            return;
+        }
+
+        onSuccess(std::move(response));
+    };
+}
+
+auto arrayResult(
+    std::function<void(Json::Value)> onSuccess,
+    DatabaseManager::ErrorCallback onError
+) {
+    return [onSuccess, onError](const Result& result) {
+        Json::Value response;
+
+        try {
+            response = parseJsonResult(result);
+
+            if (!response.isArray()) {
+                throw std::runtime_error(
+                    "Expected JSON array"
+                );
+            }
+
+        } catch (...) {
+            onError(std::current_exception());
+            return;
+        }
+
+        onSuccess(std::move(response));
+    };
+}
+
+auto productResult(
+    DatabaseManager::ProductCallback onSuccess,
+    DatabaseManager::ErrorCallback onError
+) {
+    return [onSuccess, onError](const Result& result) {
+        std::optional<DatabaseProduct> product;
+
+        try {
+            if (!result.empty()) {
+                product = readProduct(result[0]);
+            }
+        } catch (...) {
+            onError(std::current_exception());
+            return;
+        }
+
+        onSuccess(std::move(product));
+    };
+}
+
+} // namespace
 
 std::string DatabaseManager::quoteConnectionValue(
     const std::string& value
@@ -80,32 +193,23 @@ DatabaseManager::getAllProducts() const {
         "FROM products p "
         "LEFT JOIN warehouse_stock ws "
         "ON p.product_id = ws.product_id "
-        "GROUP BY p.product_id, p.name, "
-        "p.price_in_paise "
+        "GROUP BY p.product_id, p.name, p.price_in_paise "
         "ORDER BY p.product_id"
     );
 
     std::vector<DatabaseProduct> products;
-
     products.reserve(result.size());
 
     for (const auto& row : result) {
-        products.push_back({
-            row["product_id"].as<int>(),
-            row["name"].as<std::string>(),
-            row["price_in_paise"].as<long long>(),
-            row["total_stock"].as<long long>()
-        });
+        products.push_back(readProduct(row));
     }
 
     return products;
 }
 
-// Retrieve a product synchronously
+// Retrieve product synchronously
 std::optional<DatabaseProduct>
-DatabaseManager::getProductById(
-    int productId
-) const {
+DatabaseManager::getProductById(int productId) const {
     auto result = client->execSqlSync(
         "SELECT p.product_id, p.name, "
         "p.price_in_paise, "
@@ -114,8 +218,7 @@ DatabaseManager::getProductById(
         "LEFT JOIN warehouse_stock ws "
         "ON p.product_id = ws.product_id "
         "WHERE p.product_id = $1 "
-        "GROUP BY p.product_id, p.name, "
-        "p.price_in_paise",
+        "GROUP BY p.product_id, p.name, p.price_in_paise",
         productId
     );
 
@@ -123,14 +226,7 @@ DatabaseManager::getProductById(
         return std::nullopt;
     }
 
-    const auto& row = result[0];
-
-    return DatabaseProduct{
-        row["product_id"].as<int>(),
-        row["name"].as<std::string>(),
-        row["price_in_paise"].as<long long>(),
-        row["total_stock"].as<long long>()
-    };
+    return readProduct(result[0]);
 }
 
 // Retrieve all products asynchronously
@@ -145,8 +241,7 @@ void DatabaseManager::getAllProductsAsync(
         "FROM products p "
         "LEFT JOIN warehouse_stock ws "
         "ON p.product_id = ws.product_id "
-        "GROUP BY p.product_id, p.name, "
-        "p.price_in_paise "
+        "GROUP BY p.product_id, p.name, p.price_in_paise "
         "ORDER BY p.product_id",
 
         [onSuccess, onError](const Result& result) {
@@ -156,13 +251,9 @@ void DatabaseManager::getAllProductsAsync(
                 products.reserve(result.size());
 
                 for (const auto& row : result) {
-                    products.push_back({
-                        row["product_id"].as<int>(),
-                        row["name"].as<std::string>(),
-                        row["price_in_paise"].as<long long>(),
-                        row["total_stock"].as<long long>()
-                    });
+                    products.push_back(readProduct(row));
                 }
+
             } catch (...) {
                 onError(std::current_exception());
                 return;
@@ -171,17 +262,11 @@ void DatabaseManager::getAllProductsAsync(
             onSuccess(std::move(products));
         },
 
-        [onError](const DrogonDbException& error) {
-            onError(std::make_exception_ptr(
-                std::runtime_error(
-                    error.base().what()
-                )
-            ));
-        }
+        databaseError(onError)
     );
 }
 
-// Retrieve a product asynchronously
+// Retrieve product asynchronously
 void DatabaseManager::getProductByIdAsync(
     int productId,
     ProductCallback onSuccess,
@@ -195,47 +280,16 @@ void DatabaseManager::getProductByIdAsync(
         "LEFT JOIN warehouse_stock ws "
         "ON p.product_id = ws.product_id "
         "WHERE p.product_id = $1 "
-        "GROUP BY p.product_id, p.name, "
-        "p.price_in_paise",
+        "GROUP BY p.product_id, p.name, p.price_in_paise",
 
-        [onSuccess, onError](const Result& result) {
-            if (result.empty()) {
-                onSuccess(std::nullopt);
-                return;
-            }
-
-            std::optional<DatabaseProduct> product;
-
-            try {
-                const auto& row = result[0];
-
-                product = DatabaseProduct{
-                    row["product_id"].as<int>(),
-                    row["name"].as<std::string>(),
-                    row["price_in_paise"].as<long long>(),
-                    row["total_stock"].as<long long>()
-                };
-            } catch (...) {
-                onError(std::current_exception());
-                return;
-            }
-
-            onSuccess(std::move(product));
-        },
-
-        [onError](const DrogonDbException& error) {
-            onError(std::make_exception_ptr(
-                std::runtime_error(
-                    error.base().what()
-                )
-            ));
-        },
+        productResult(onSuccess, onError),
+        databaseError(onError),
 
         productId
     );
 }
 
-// Create a product and its initial warehouse stock
+// Create product and initial warehouse inventory
 void DatabaseManager::createProductAsync(
     int productId,
     const std::string& name,
@@ -245,73 +299,27 @@ void DatabaseManager::createProductAsync(
     ErrorCallback onError
 ) const {
     client->execSqlAsync(
-
         "WITH inserted_product AS ( "
-
         "    INSERT INTO products "
         "    (product_id, name, price_in_paise) "
-
         "    VALUES ($1, $2, $3) "
-
         "    ON CONFLICT (product_id) DO NOTHING "
-
         "    RETURNING product_id, name, price_in_paise "
-
         "), inserted_stock AS ( "
-
         "    INSERT INTO warehouse_stock "
         "    (warehouse_id, product_id, quantity) "
-
         "    SELECT 1, product_id, $4 "
         "    FROM inserted_product "
-
         "    RETURNING product_id, quantity "
-
         ") "
-
         "SELECT p.product_id, p.name, "
         "p.price_in_paise, s.quantity AS total_stock "
-
         "FROM inserted_product p "
-
         "JOIN inserted_stock s "
         "ON p.product_id = s.product_id",
 
-        [onSuccess, onError](const Result& result) {
-            if (result.empty()) {
-                onSuccess(std::nullopt);
-                return;
-            }
-
-            std::optional<DatabaseProduct> product;
-
-            try {
-                const auto& row = result[0];
-
-                product = DatabaseProduct{
-                    row["product_id"].as<int>(),
-                    row["name"].as<std::string>(),
-                    row["price_in_paise"].as<long long>(),
-                    row["total_stock"].as<long long>()
-                };
-
-            } catch (...) {
-                onError(std::current_exception());
-                return;
-            }
-
-            onSuccess(std::move(product));
-        },
-
-        [onError](const DrogonDbException& error) {
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        },
+        productResult(onSuccess, onError),
+        databaseError(onError),
 
         productId,
         name,
@@ -320,7 +328,7 @@ void DatabaseManager::createProductAsync(
     );
 }
 
-// Asynchronous transactional order processing
+// Standard transactional order processing
 void DatabaseManager::placeOrderAsync(
     int productId,
     int quantity,
@@ -328,79 +336,43 @@ void DatabaseManager::placeOrderAsync(
     ErrorCallback onError
 ) const {
     client->execSqlAsync(
-
         "SELECT public.place_order($1, $2)::text AS result",
 
-        [onSuccess, onError](const Result& result) {
-            Json::Value response;
-
-            try {
-                if (result.empty()) {
-                    throw std::runtime_error(
-                        "Order function returned no result"
-                    );
-                }
-
-                std::string jsonText =
-                    result[0]["result"].as<std::string>();
-
-                Json::CharReaderBuilder readerBuilder;
-
-                std::istringstream jsonStream(jsonText);
-
-                std::string errors;
-
-                bool parsed = Json::parseFromStream(
-                    readerBuilder,
-                    jsonStream,
-                    &response,
-                    &errors
-                );
-
-                if (!parsed) {
-                    throw std::runtime_error(
-                        "Failed to parse order response"
-                    );
-                }
-
-                if (!response.isObject() ||
-                    !response.isMember("success") ||
-                    !response["success"].isBool()) {
-                    throw std::runtime_error(
-                        "Invalid order response structure"
-                    );
-                }
-
-            } catch (...) {
-                onError(std::current_exception());
-                return;
-            }
-
-            onSuccess(std::move(response));
-        },
-
-        [onError](const DrogonDbException& error) {
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        },
+        orderResult(onSuccess, onError),
+        databaseError(onError),
 
         productId,
         quantity
     );
 }
 
-// Retrieve persistent order history asynchronously
+// Persistent idempotent transactional order processing
+void DatabaseManager::placeOrderIdempotentAsync(
+    const std::string& idempotencyKey,
+    int productId,
+    int quantity,
+    OrderCallback onSuccess,
+    ErrorCallback onError
+) const {
+    client->execSqlAsync(
+        "SELECT public.place_order_idempotent("
+        "$1, $2, $3)::text AS result",
+
+        orderResult(onSuccess, onError),
+        databaseError(onError),
+
+        idempotencyKey,
+        productId,
+        quantity
+    );
+}
+
+// Retrieve persistent order history
 void DatabaseManager::getAllOrdersAsync(
     OrdersCallback onSuccess,
     ErrorCallback onError
 ) const {
     client->execSqlAsync(
-
         "SELECT COALESCE( "
         "    jsonb_agg( "
         "        jsonb_build_object( "
@@ -434,73 +406,20 @@ void DatabaseManager::getAllOrdersAsync(
         "    '[]'::jsonb "
         ")::text AS result "
         "FROM orders o "
-        "JOIN order_items oi "
-        "ON o.order_id = oi.order_id "
-        "JOIN products p "
-        "ON oi.product_id = p.product_id",
+        "JOIN order_items oi ON o.order_id = oi.order_id "
+        "JOIN products p ON oi.product_id = p.product_id",
 
-        [onSuccess, onError](const Result& result) {
-
-            Json::Value orders;
-
-            try {
-                if (result.empty()) {
-                    throw std::runtime_error(
-                        "Order history query returned no result"
-                    );
-                }
-
-                std::string jsonText =
-                    result[0]["result"].as<std::string>();
-
-                Json::CharReaderBuilder readerBuilder;
-
-                std::istringstream jsonStream(jsonText);
-
-                std::string errors;
-
-                bool parsed = Json::parseFromStream(
-                    readerBuilder,
-                    jsonStream,
-                    &orders,
-                    &errors
-                );
-
-                if (!parsed || !orders.isArray()) {
-                    throw std::runtime_error(
-                        "Failed to parse order history"
-                    );
-                }
-
-            } catch (...) {
-                onError(std::current_exception());
-                return;
-            }
-
-            onSuccess(std::move(orders));
-        },
-
-        [onError](const DrogonDbException& error) {
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        }
+        arrayResult(onSuccess, onError),
+        databaseError(onError)
     );
 }
 
-
-
-// Retrieve all warehouses and their inventory asynchronously
+// Retrieve warehouses and inventory
 void DatabaseManager::getAllWarehousesAsync(
     WarehousesCallback onSuccess,
     ErrorCallback onError
 ) const {
     client->execSqlAsync(
-
         "SELECT COALESCE( "
         "    jsonb_agg( "
         "        jsonb_build_object( "
@@ -524,74 +443,23 @@ void DatabaseManager::getAllWarehousesAsync(
         ")::text AS result "
         "FROM warehouses w",
 
-        [onSuccess, onError](const Result& result) {
-
-            Json::Value warehouses;
-
-            try {
-                if (result.empty()) {
-                    throw std::runtime_error(
-                        "Warehouse query returned no result"
-                    );
-                }
-
-                std::string jsonText =
-                    result[0]["result"].as<std::string>();
-
-                Json::CharReaderBuilder readerBuilder;
-
-                std::istringstream jsonStream(jsonText);
-
-                std::string errors;
-
-                bool parsed = Json::parseFromStream(
-                    readerBuilder,
-                    jsonStream,
-                    &warehouses,
-                    &errors
-                );
-
-                if (!parsed || !warehouses.isArray()) {
-                    throw std::runtime_error(
-                        "Failed to parse warehouse data"
-                    );
-                }
-
-            } catch (...) {
-                onError(std::current_exception());
-                return;
-            }
-
-            onSuccess(std::move(warehouses));
-        },
-
-        [onError](const DrogonDbException& error) {
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        }
+        arrayResult(onSuccess, onError),
+        databaseError(onError)
     );
 }
 
-
-// Retrieve total product stock across all warehouses
+// Retrieve total warehouse stock
 void DatabaseManager::getWarehouseStockAsync(
     int productId,
     WarehouseStockCallback onSuccess,
     ErrorCallback onError
 ) const {
     client->execSqlAsync(
-
         "SELECT COALESCE(SUM(quantity), 0) AS total_stock "
         "FROM warehouse_stock "
         "WHERE product_id = $1",
 
         [onSuccess, onError](const Result& result) {
-
             long long totalStock = 0;
 
             try {
@@ -612,33 +480,20 @@ void DatabaseManager::getWarehouseStockAsync(
             onSuccess(totalStock);
         },
 
-        [onError](const DrogonDbException& error) {
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        },
+        databaseError(onError),
 
         productId
     );
 }
 
-
-
-// Preview optimal warehouse allocation without modifying stock
+// Read-only warehouse allocation preview
 void DatabaseManager::previewAllocationAsync(
     int productId,
     int quantity,
     AllocationCallback onSuccess,
     ErrorCallback onError
 ) const {
-
-    // Validate input
     if (productId <= 0 || quantity <= 0) {
-
         Json::Value response;
 
         response["success"] = false;
@@ -650,7 +505,6 @@ void DatabaseManager::previewAllocationAsync(
     }
 
     client->execSqlAsync(
-
         "SELECT p.product_id, "
         "       w.warehouse_id, "
         "       w.name AS warehouse_name, "
@@ -662,8 +516,7 @@ void DatabaseManager::previewAllocationAsync(
         "LEFT JOIN warehouses w "
         "ON ws.warehouse_id = w.warehouse_id "
         "WHERE p.product_id = $1 "
-        "ORDER BY w.distance_km ASC, "
-        "         w.warehouse_id ASC",
+        "ORDER BY w.distance_km ASC, w.warehouse_id ASC",
 
         [productId, quantity, onSuccess, onError]
         (const Result& result) {
@@ -671,70 +524,42 @@ void DatabaseManager::previewAllocationAsync(
             Json::Value response;
 
             try {
-
-                // Check whether product exists
                 if (result.empty()) {
-
                     response["success"] = false;
-
-                    response["error"] =
-                        "PRODUCT_NOT_FOUND";
-
-                    response["message"] =
-                        "Product not found";
+                    response["error"] = "PRODUCT_NOT_FOUND";
+                    response["message"] = "Product not found";
 
                 } else {
-
-                    // Calculate total available stock
                     long long totalStock = 0;
 
                     for (const auto& row : result) {
-
                         if (!row["quantity"].isNull()) {
-
                             totalStock +=
                                 row["quantity"].as<long long>();
                         }
                     }
 
-                    // Reject insufficient inventory
                     if (totalStock < quantity) {
-
                         response["success"] = false;
-
-                        response["error"] =
-                            "INSUFFICIENT_STOCK";
-
-                        response["message"] =
-                            "Insufficient inventory";
+                        response["error"] = "INSUFFICIENT_STOCK";
+                        response["message"] = "Insufficient inventory";
 
                         response["availableStock"] =
-                            static_cast<Json::Int64>(
-                                totalStock
-                            );
+                            static_cast<Json::Int64>(totalStock);
 
                     } else {
-
                         int remaining = quantity;
-
                         long long totalCostScore = 0;
 
-                        Json::Value allocations(
-                            Json::arrayValue
-                        );
+                        Json::Value allocations(Json::arrayValue);
 
-                        // Greedy allocation:
-                        // prioritize nearest warehouses
                         for (const auto& row : result) {
-
                             if (remaining == 0) {
                                 break;
                             }
 
-                            if (
-                                row["warehouse_id"].isNull() ||
-                                row["quantity"].isNull()
-                            ) {
+                            if (row["warehouse_id"].isNull() ||
+                                row["quantity"].isNull()) {
                                 continue;
                             }
 
@@ -754,9 +579,8 @@ void DatabaseManager::previewAllocationAsync(
                                 row["distance_km"].as<int>();
 
                             long long costScore =
-                                static_cast<long long>(
-                                    allocated
-                                ) * distance;
+                                static_cast<long long>(allocated)
+                                * distance;
 
                             Json::Value allocation;
 
@@ -764,50 +588,35 @@ void DatabaseManager::previewAllocationAsync(
                                 row["warehouse_id"].as<int>();
 
                             allocation["warehouseName"] =
-                                row["warehouse_name"]
-                                    .as<std::string>();
+                                row["warehouse_name"].as<std::string>();
 
-                            allocation["quantity"] =
-                                allocated;
-
-                            allocation["distanceKm"] =
-                                distance;
+                            allocation["quantity"] = allocated;
+                            allocation["distanceKm"] = distance;
 
                             allocation["costScore"] =
-                                static_cast<Json::Int64>(
-                                    costScore
-                                );
+                                static_cast<Json::Int64>(costScore);
 
                             allocations.append(allocation);
 
                             remaining -= allocated;
-
                             totalCostScore += costScore;
                         }
 
                         if (remaining != 0) {
-
                             throw std::runtime_error(
                                 "Incomplete allocation preview"
                             );
                         }
 
-                        // Construct successful response
                         response["success"] = true;
-
                         response["previewOnly"] = true;
 
                         response["message"] =
                             "Allocation preview generated successfully";
 
-                        response["productId"] =
-                            productId;
-
-                        response["requestedQuantity"] =
-                            quantity;
-
-                        response["allocatedQuantity"] =
-                            quantity - remaining;
+                        response["productId"] = productId;
+                        response["requestedQuantity"] = quantity;
+                        response["allocatedQuantity"] = quantity;
 
                         response["warehousesUsed"] =
                             static_cast<Json::UInt64>(
@@ -815,17 +624,12 @@ void DatabaseManager::previewAllocationAsync(
                             );
 
                         response["totalCostScore"] =
-                            static_cast<Json::Int64>(
-                                totalCostScore
-                            );
+                            static_cast<Json::Int64>(totalCostScore);
 
-                        response["costUnit"] =
-                            "unit-km";
+                        response["costUnit"] = "unit-km";
 
                         response["availableStock"] =
-                            static_cast<Json::Int64>(
-                                totalStock
-                            );
+                            static_cast<Json::Int64>(totalStock);
 
                         response["projectedRemainingStock"] =
                             static_cast<Json::Int64>(
@@ -838,7 +642,6 @@ void DatabaseManager::previewAllocationAsync(
                 }
 
             } catch (...) {
-
                 onError(std::current_exception());
                 return;
             }
@@ -846,17 +649,61 @@ void DatabaseManager::previewAllocationAsync(
             onSuccess(std::move(response));
         },
 
-        [onError](const DrogonDbException& error) {
-
-            onError(
-                std::make_exception_ptr(
-                    std::runtime_error(
-                        error.base().what()
-                    )
-                )
-            );
-        },
+        databaseError(onError),
 
         productId
+    );
+}
+void DatabaseManager::getOrderStatusAsync(
+    const std::string& key,
+    OrderCallback onSuccess,
+    ErrorCallback onError
+) const {
+
+    client->execSqlAsync(
+        R"SQL(
+            SELECT jsonb_build_object(
+                'idempotencyKey', idempotency_key,
+                'productId', product_id,
+                'quantity', quantity,
+                'status', CASE
+                    WHEN response IS NULL THEN 'PENDING'
+                    WHEN response->>'success' = 'true'
+                        THEN 'COMPLETED'
+                    ELSE 'REJECTED'
+                END,
+                'result', response,
+                'createdAt', created_at,
+                'completedAt', completed_at
+            )::text AS result
+            FROM public.idempotency_keys
+            WHERE idempotency_key = $1
+        )SQL",
+
+        [onSuccess](const drogon::orm::Result& result) {
+
+            if (result.empty()) {
+
+                Json::Value response;
+                response["success"] = false;
+                response["status"] = "UNKNOWN";
+                response["message"] =
+                    "No committed order result found";
+
+                onSuccess(response);
+                return;
+            }
+
+            Json::Value response =
+                parseJsonResult(result);
+
+            response["success"] = true;
+
+            onSuccess(response);
+        },
+
+        databaseError(onError),
+
+        key
     );
 }

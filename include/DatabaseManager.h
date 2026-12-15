@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <drogon/orm/DbClient.h>
@@ -11,7 +10,6 @@
 #include <functional>
 #include <exception>
 
-// Database product structure
 struct DatabaseProduct {
     int id;
     std::string name;
@@ -22,7 +20,6 @@ struct DatabaseProduct {
 class DatabaseManager {
 
 private:
-
     drogon::orm::DbClientPtr client;
 
     static std::string quoteConnectionValue(
@@ -30,33 +27,26 @@ private:
     );
 
 public:
-
     explicit DatabaseManager(
         std::size_t connectionCount = 4
     );
 
     bool testConnection() const;
 
-    // Synchronous database operations
     std::vector<DatabaseProduct>
     getAllProducts() const;
 
     std::optional<DatabaseProduct>
     getProductById(int productId) const;
 
-    // Asynchronous callback types
     using ErrorCallback =
         std::function<void(std::exception_ptr)>;
 
     using ProductsCallback =
-        std::function<void(
-            std::vector<DatabaseProduct>
-        )>;
+        std::function<void(std::vector<DatabaseProduct>)>;
 
     using ProductCallback =
-        std::function<void(
-            std::optional<DatabaseProduct>
-        )>;
+        std::function<void(std::optional<DatabaseProduct>)>;
 
     using OrderCallback =
         std::function<void(Json::Value)>;
@@ -73,20 +63,17 @@ public:
     using AllocationCallback =
         std::function<void(Json::Value)>;
 
-    // Retrieve all products
     void getAllProductsAsync(
         ProductsCallback onSuccess,
         ErrorCallback onError
     ) const;
 
-    // Retrieve product by ID
     void getProductByIdAsync(
         int productId,
         ProductCallback onSuccess,
         ErrorCallback onError
     ) const;
 
-    // Create product
     void createProductAsync(
         int productId,
         const std::string& name,
@@ -96,7 +83,7 @@ public:
         ErrorCallback onError
     ) const;
 
-    // Place order
+    // Standard transactional order processing
     void placeOrderAsync(
         int productId,
         int quantity,
@@ -104,26 +91,38 @@ public:
         ErrorCallback onError
     ) const;
 
-    // Retrieve persistent order history
+    // Persistent idempotent order processing
+    void placeOrderIdempotentAsync(
+        const std::string& idempotencyKey,
+        int productId,
+        int quantity,
+        OrderCallback onSuccess,
+        ErrorCallback onError
+    ) const;
+
+    // Persistent asynchronous order status
+    void getOrderStatusAsync(
+        const std::string& key,
+        OrderCallback onSuccess,
+        ErrorCallback onError
+    ) const;
+
     void getAllOrdersAsync(
         OrdersCallback onSuccess,
         ErrorCallback onError
     ) const;
 
-    // Retrieve all warehouses and their inventory
     void getAllWarehousesAsync(
         WarehousesCallback onSuccess,
         ErrorCallback onError
     ) const;
 
-    // Retrieve total stock across warehouses
     void getWarehouseStockAsync(
         int productId,
         WarehouseStockCallback onSuccess,
         ErrorCallback onError
     ) const;
 
-    // Preview optimal warehouse allocation
     void previewAllocationAsync(
         int productId,
         int quantity,
