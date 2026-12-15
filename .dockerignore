@@ -1,0 +1,11 @@
+.git
+.vscode
+build
+build-release
+.env
+.env.*
+__pycache__
+*.exe
+*.dll
+*.log
+uploads

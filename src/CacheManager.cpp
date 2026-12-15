@@ -1,3 +1,4 @@
+﻿#include "Config.h"
 #include "CacheManager.h"
 
 #include <sstream>
@@ -7,8 +8,17 @@ using namespace drogon::nosql;
 
 CacheManager::CacheManager() {
 
+    const std::string redisHost =
+        Config::get("REDIS_HOST", "127.0.0.1");
+
+    const std::string redisIP =
+        Config::resolveIPv4(redisHost);
+
+    const int redisPort =
+        Config::getInt("REDIS_PORT", 6380);
+
     client = RedisClient::newRedisClient(
-        trantor::InetAddress("127.0.0.1", 6380),
+        trantor::InetAddress(redisIP, redisPort),
         4
     );
 

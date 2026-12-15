@@ -1,3 +1,4 @@
+﻿#include "Config.h"
 #include <drogon/drogon.h>
 
 #include "MessageQueue.h"
@@ -1096,7 +1097,7 @@ int main() {
     std::cout << "GET /cache/stats\n";
 
     app()
-        .addListener("127.0.0.1", 8080)
+        .addListener(Config::get("API_HOST", "127.0.0.1"), Config::getInt("API_PORT", 8080))
         .setThreadNum(4)
         .run();
 

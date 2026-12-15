@@ -1,3 +1,14 @@
+x-backend-environment: &backend-environment
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  SCALECART_DB_PASSWORD: ${SCALECART_DB_PASSWORD:?Set application password}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: ${RABBITMQ_USER:?Set RabbitMQ user}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RabbitMQ password}
+
 services:
   postgres:
     image: postgres:16
@@ -9,9 +20,6 @@ services:
       POSTGRES_USER: scalecart_admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set admin password}
       SCALECART_DB_PASSWORD: ${SCALECART_DB_PASSWORD:?Set application password}
-
-    ports:
-      - "127.0.0.1:5433:5432"
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -29,9 +37,6 @@ services:
     container_name: scalecart-compose-redis
     restart: unless-stopped
 
-    ports:
-      - "127.0.0.1:6380:6379"
-
     volumes:
       - redis_data:/data
 
@@ -46,12 +51,12 @@ services:
     container_name: scalecart-compose-rabbitmq
     restart: unless-stopped
 
-    ports:
-      - "127.0.0.1:5672:5672"
-      - "127.0.0.1:15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RabbitMQ user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RabbitMQ password}
 
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
+      - rabbitmq_secure_data:/var/lib/rabbitmq
 
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -59,7 +64,65 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    image: scalecart-backend:1.0
+    build: .
+    container_name: scalecart-api
+    restart: unless-stopped
+
+    environment:
+      <<: *backend-environment
+      API_HOST: "0.0.0.0"
+      API_PORT: "8080"
+
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+    command: ["./scalecart_api"]
+
+  worker:
+    image: scalecart-backend:1.0
+    restart: unless-stopped
+
+    environment:
+      <<: *backend-environment
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+    command: ["./scalecart_worker"]
+
+  frontend:
+    image: nginx:alpine
+    container_name: scalecart-frontend
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:3000:80"
+
+    volumes:
+      - ./frontend/index.html:/usr/share/nginx/html/index.html:ro
+      - ./frontend/style.css:/usr/share/nginx/html/style.css:ro
+      - ./frontend/app.js:/usr/share/nginx/html/app.js:ro
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+    depends_on:
+      - api
+
 volumes:
   postgres_data:
   redis_data:
-  rabbitmq_data:
+  rabbitmq_secure_data:

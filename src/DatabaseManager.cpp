@@ -1,3 +1,4 @@
+﻿#include "Config.h"
 #include "DatabaseManager.h"
 
 #include <utility>
@@ -158,8 +159,8 @@ DatabaseManager::DatabaseManager(
     }
 
     std::string connectionString =
-        "host=127.0.0.1 "
-        "port=5433 "
+        "host=" + quoteConnectionValue(Config::get("DB_HOST", "127.0.0.1")) + " " +
+        "port=" + Config::get("DB_PORT", "5433") + " " +
         "dbname=scalecart "
         "user=scalecart_app "
         "connect_timeout=5 "

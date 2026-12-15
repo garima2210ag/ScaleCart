@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="ScaleCart Distributed Inventory and Order Management System">
+    <title>ScaleCart | Distributed Systems Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="navbar">
+    <div class="brand">
+        <div class="logo">S</div>
+        <div>
+            <h2>ScaleCart</h2>
+            <span>Distributed Systems Dashboard</span>
+        </div>
+    </div>
+
+    <div id="healthBadge" class="status">
+        Connecting...
+    </div>
+</header>
+
+<main class="container">
+
+    <section class="hero">
+        <div class="eyebrow">DISTRIBUTED BACKEND ENGINEERING</div>
+
+        <h1>Inventory at scale.<br>
+            <span>Orders without duplication.</span>
+        </h1>
+
+        <p>
+            A concurrent C++ inventory and order management
+            system powered by PostgreSQL, Redis, RabbitMQ
+            and Docker.
+        </p>
+
+        <div class="tags">
+            <span>C++17</span>
+            <span>Drogon</span>
+            <span>PostgreSQL</span>
+            <span>Redis</span>
+            <span>RabbitMQ</span>
+            <span>Docker</span>
+        </div>
+
+        <a class="github" 
+           href="https://github.com/garima2210ag/ScaleCart"
+           target="_blank"
+           rel="noopener noreferrer">
+            View GitHub Repository ↗
+        </a>
+    </section>
+
+    <div class="section-heading">
+        <h2>Performance benchmarks</h2>
+        <span>Previously measured local tests</span>
+    </div>
+
+    <section class="metrics">
+        <article class="metric">
+            <span>Peak HTTP throughput</span>
+            <strong>447<small> req/s</small></strong>
+            <p>PostgreSQL-backed API</p>
+        </article>
+
+        <article class="metric">
+            <span>HTTP requests tested</span>
+            <strong>6,000</strong>
+            <p>Across six benchmark runs</p>
+        </article>
+
+        <article class="metric">
+            <span>Observed overselling</span>
+            <strong class="green">0</strong>
+            <p>Concurrent inventory tests</p>
+        </article>
+
+        <article class="metric">
+            <span>Duplicate requests</span>
+            <strong>100:1</strong>
+            <p>Requests to order executions</p>
+        </article>
+    </section>
+
+    <div class="section-heading">
+        <h2>Live inventory</h2>
+        <button id="refreshButton" class="secondary">
+            Refresh inventory
+        </button>
+    </div>
+
+    <section id="inventory" class="inventory-grid">
+        <p>Loading inventory...</p>
+    </section>
+
+    <section class="two-column">
+
+        <article class="panel">
+            <div class="eyebrow">INTERACTIVE DEMO</div>
+            <h2>Warehouse allocation</h2>
+
+            <p class="muted">
+                Preview how inventory is allocated across
+                warehouses without modifying stock.
+            </p>
+
+            <label for="productSelect">Product</label>
+            <select id="productSelect"></select>
+
+            <label for="quantity">Order quantity</label>
+            <input id="quantity"
+                   type="number"
+                   min="1"
+                   max="100000"
+                   value="10">
+
+            <button id="allocateButton">
+                Calculate allocation
+            </button>
+
+            <div id="allocationResult"
+                 class="result"
+                 aria-live="polite">
+                Select a product to preview allocation.
+            </div>
+        </article>
+
+        <article class="panel">
+            <div class="eyebrow">LIVE OBSERVABILITY</div>
+            <h2>Redis cache monitor</h2>
+
+            <div class="cache-grid">
+                <div>
+                    <span>Cache hits</span>
+                    <strong id="cacheHits">--</strong>
+                </div>
+                <div>
+                    <span>Cache misses</span>
+                    <strong id="cacheMisses">--</strong>
+                </div>
+                <div>
+                    <span>Hit rate</span>
+                    <strong id="cacheRate">--</strong>
+                </div>
+                <div>
+                    <span>Cache errors</span>
+                    <strong id="cacheErrors">--</strong>
+                </div>
+            </div>
+
+            <div class="progress">
+                <div id="cacheBar"></div>
+            </div>
+
+            <p class="muted">Cache TTL: 30 seconds</p>
+
+            <button id="cacheButton" class="secondary">
+                Test cache lookup
+            </button>
+
+            <div id="cacheResult"
+                 class="result"
+                 aria-live="polite">
+                Perform repeated product lookups.
+            </div>
+        </article>
+
+    </section>
+
+    <section class="panel architecture">
+        <div class="eyebrow">SYSTEM DESIGN</div>
+        <h2>Application architecture</h2>
+
+        <div class="node blue">Browser / Nginx Gateway</div>
+        <div class="arrow">↓</div>
+        <div class="node blue">C++ Drogon REST API</div>
+        <div class="arrow">↓</div>
+        <div class="node orange">RabbitMQ Message Broker</div>
+        <div class="arrow">↓</div>
+
+        <div class="architecture-row">
+            <div class="node">Order Worker 1</div>
+            <div class="node">Order Worker 2</div>
+        </div>
+
+        <div class="arrow">↓</div>
+
+        <div class="architecture-row">
+            <div class="node blue">
+                PostgreSQL<br>
+                <small>ACID Transactions</small>
+            </div>
+            <div class="node red">
+                Redis<br>
+                <small>Cache-aside</small>
+            </div>
+        </div>
+
+        <p class="muted">
+            The API also accesses PostgreSQL and Redis directly.
+            Workers process queued orders using persistent
+            idempotency and transactional inventory updates.
+        </p>
+    </section>
+
+    <div class="section-heading">
+        <h2>Engineering highlights</h2>
+    </div>
+
+    <section class="features">
+        <article class="panel">
+            <h3>Concurrency control</h3>
+            <p>Row-level locking and atomic transactions
+               prevent concurrent inventory overselling.</p>
+        </article>
+
+        <article class="panel">
+            <h3>Persistent idempotency</h3>
+            <p>Duplicate requests reuse stored order results,
+               avoiding repeated inventory deductions.</p>
+        </article>
+
+        <article class="panel">
+            <h3>Fault tolerance</h3>
+            <p>Publisher confirmations, bounded retries,
+               dead-letter queues and database fallback.</p>
+        </article>
+
+        <article class="panel">
+            <h3>Horizontal worker scaling</h3>
+            <p>Independent worker containers consume orders
+               from a shared message broker.</p>
+        </article>
+
+        <article class="panel">
+            <h3>Resource optimization</h3>
+            <p>Distance-based warehouse allocation minimizes
+               the modeled unit-distance cost.</p>
+        </article>
+
+        <article class="panel">
+            <h3>Containerized infrastructure</h3>
+            <p>Reproducible Linux builds and private
+               Docker service networking.</p>
+        </article>
+    </section>
+
+</main>
+
+<footer>
+    <strong>ScaleCart</strong>
+    <p>Designed and developed by Garima Agarwal</p>
+    <span>C++ · Distributed Systems · Backend Engineering</span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,9 +1,19 @@
+﻿#ifdef _WIN32
 #include <winsock2.h>
+#else
+#include <sys/time.h>
+#endif
+#include "Config.h"
 
 #include "MessageQueue.h"
 
+#if __has_include(<rabbitmq-c/tcp_socket.h>)
 #include <rabbitmq-c/tcp_socket.h>
 #include <rabbitmq-c/framing.h>
+#else
+#include <amqp_tcp_socket.h>
+#include <amqp_framing.h>
+#endif
 #include <stdexcept>
 
 namespace {
@@ -40,7 +50,7 @@ MessageQueue::MessageQueue() {
         timeval timeout{5, 0};
 
         if (amqp_socket_open_noblock(
-                socket, "127.0.0.1", 5672, &timeout
+                socket, Config::get("RABBITMQ_HOST", "127.0.0.1").c_str(), Config::getInt("RABBITMQ_PORT", 5672), &timeout
             ) != AMQP_STATUS_OK) {
             throw std::runtime_error(
                 "Cannot connect to RabbitMQ"
@@ -54,8 +64,8 @@ MessageQueue::MessageQueue() {
             131072,
             30,
             AMQP_SASL_METHOD_PLAIN,
-            "guest",
-            "guest"
+            Config::get("RABBITMQ_USER", "guest").c_str(),
+            Config::get("RABBITMQ_PASSWORD", "guest").c_str()
         ));
 
         amqp_channel_open(connection, CHANNEL);

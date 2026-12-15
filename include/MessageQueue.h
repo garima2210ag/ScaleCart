@@ -2,7 +2,11 @@
 
 #include <string>
 #include <cstdint>
+#if __has_include(<rabbitmq-c/amqp.h>)
 #include <rabbitmq-c/amqp.h>
+#else
+#include <amqp.h>
+#endif
 
 class MessageQueue {
 private:
