@@ -2,107 +2,43 @@
 #include <drogon/drogon.h>
 #include <iostream>
 #include <functional>
-#include <algorithm>
+#include <memory>
+#include <utility>
+#include <exception>
 
-#include "Inventory.h"
-#include "WarehouseManager.h"
+#include "DatabaseManager.h"
 
 using namespace drogon;
 
-// Shared backend engines
-Inventory inventory;
-WarehouseManager warehouseManager;
+// Shared database engine
+std::unique_ptr<DatabaseManager> database;
 
+using ResponseCallback =
+    std::function<void(const HttpResponsePtr&)>;
 
-// Convert product to JSON
-Json::Value productToJson(const Product& product) {
-
+// Convert database product to JSON
+Json::Value productToJson(const DatabaseProduct& product) {
     Json::Value data;
 
-    data["id"] = product.getId();
-    data["name"] = product.getName();
+    data["id"] = product.id;
+    data["name"] = product.name;
 
     data["priceInPaise"] =
-        static_cast<Json::Int64>(product.getPrice());
+        static_cast<Json::Int64>(product.priceInPaise);
 
-    data["price"] = product.getPrice() / 100.0;
-    data["quantity"] = product.getQuantity();
+    data["price"] = product.priceInPaise / 100.0;
 
-    return data;
-}
-
-
-// Convert order to JSON
-Json::Value orderToJson(const Order& order) {
-
-    Json::Value data;
-
-    data["orderId"] = order.orderId;
-    data["productId"] = order.productId;
-    data["productName"] = order.productName;
-    data["quantity"] = order.quantity;
-
-    data["totalAmountInPaise"] =
-        static_cast<Json::Int64>(order.totalAmount);
-
-    data["totalAmount"] = order.totalAmount / 100.0;
-    data["status"] = order.status;
+    data["quantity"] =
+        static_cast<Json::Int64>(product.quantity);
 
     return data;
 }
-
-
-// Convert warehouse to JSON
-Json::Value warehouseToJson(const Warehouse& warehouse) {
-
-    Json::Value data;
-
-    data["warehouseId"] = warehouse.warehouseId;
-    data["name"] = warehouse.name;
-    data["distanceKm"] = warehouse.distance;
-
-    Json::Value stockList(Json::arrayValue);
-
-    for (const auto& entry : warehouse.stock) {
-
-        Json::Value stockItem;
-
-        stockItem["productId"] = entry.first;
-        stockItem["quantity"] = entry.second;
-
-        stockList.append(stockItem);
-    }
-
-    data["stock"] = stockList;
-
-    return data;
-}
-
-
-// Convert allocation to JSON
-Json::Value allocationToJson(const Allocation& allocation) {
-
-    Json::Value data;
-
-    data["warehouseId"] = allocation.warehouseId;
-    data["warehouseName"] = allocation.warehouseName;
-    data["quantity"] = allocation.quantity;
-    data["distanceKm"] = allocation.distance;
-
-    data["costScore"] = static_cast<Json::Int64>(
-        1LL * allocation.quantity * allocation.distance
-    );
-
-    return data;
-}
-
 
 // Reusable HTTP JSON response helper
 HttpResponsePtr makeResponse(
     const Json::Value& data,
     HttpStatusCode status
 ) {
-
     auto response =
         HttpResponse::newHttpJsonResponse(data);
 
@@ -111,71 +47,69 @@ HttpResponsePtr makeResponse(
     return response;
 }
 
+// Reusable error response helper
+HttpResponsePtr makeErrorResponse(
+    const std::string& message,
+    HttpStatusCode status
+) {
+    Json::Value response;
+
+    response["success"] = false;
+    response["message"] = message;
+
+    return makeResponse(response, status);
+}
+
+// Database error handler
+void handleDatabaseError(
+    const ResponseCallback& callback
+) {
+    std::cerr << "Database query failed.\n";
+
+    callback(makeErrorResponse(
+        "Database operation failed",
+        k503ServiceUnavailable
+    ));
+}
 
 int main() {
 
-    // Initialize regular product inventory
-    inventory.addProduct(
-        Product(101, "Headphones", 199900, 100)
-    );
+    // Initialize PostgreSQL connection pool
+    try {
+        database = std::make_unique<DatabaseManager>(4);
 
-    inventory.addProduct(
-        Product(102, "Keyboard", 149900, 50)
-    );
-
-    inventory.addProduct(
-        Product(103, "Mouse", 79900, 75)
-    );
-
-
-    // Initialize warehouse inventory
-    warehouseManager.addWarehouse({
-        1,
-        "Warehouse A",
-        10,
-        {
-            {101, 5},
-            {102, 15},
-            {103, 20}
+        if (!database->testConnection()) {
+            std::cerr << "Database connection failed.\n";
+            return 1;
         }
-    });
 
-    warehouseManager.addWarehouse({
-        2,
-        "Warehouse B",
-        25,
-        {
-            {101, 20},
-            {102, 25},
-            {103, 30}
-        }
-    });
+        std::cout << "PostgreSQL connected successfully.\n";
+        std::cout << "Database connection pool initialized.\n";
 
-    warehouseManager.addWarehouse({
-        3,
-        "Warehouse C",
-        60,
-        {
-            {101, 50},
-            {102, 40},
-            {103, 60}
-        }
-    });
+    } catch (const std::exception&) {
+        std::cerr << "Failed to initialize PostgreSQL.\n";
 
+        std::cerr
+            << "Check database availability and credentials.\n";
+
+        return 1;
+    }
 
     // Endpoint 1: Health check
     app().registerHandler(
         "/health",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
+           ResponseCallback&& callback) {
 
             Json::Value response;
 
             response["status"] = "healthy";
             response["service"] = "ScaleCart";
             response["version"] = "1.0.0";
-            response["message"] = "ScaleCart API is running";
+
+            response["message"] =
+                "ScaleCart API is running";
 
             callback(makeResponse(response, k200OK));
         },
@@ -183,94 +117,129 @@ int main() {
         {Get}
     );
 
-
-    // Endpoint 2: Retrieve all products
+    // Endpoint 2: Retrieve all products from PostgreSQL
     app().registerHandler(
         "/products",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
+           ResponseCallback&& callback) {
 
-            auto products = inventory.getAllProducts();
-
-            std::sort(
-                products.begin(),
-                products.end(),
-                [](const Product& a, const Product& b) {
-                    return a.getId() < b.getId();
-                }
-            );
-
-            Json::Value productList(Json::arrayValue);
-
-            for (const auto& product : products) {
-
-                productList.append(
-                    productToJson(product)
+            auto respond =
+                std::make_shared<ResponseCallback>(
+                    std::move(callback)
                 );
+
+            try {
+                database->getAllProductsAsync(
+
+                    [respond](
+                        std::vector<DatabaseProduct> products
+                    ) {
+                        Json::Value productList(
+                            Json::arrayValue
+                        );
+
+                        for (const auto& product : products) {
+                            productList.append(
+                                productToJson(product)
+                            );
+                        }
+
+                        Json::Value response;
+
+                        response["success"] = true;
+
+                        response["count"] =
+                            static_cast<Json::UInt64>(
+                                products.size()
+                            );
+
+                        response["products"] = productList;
+
+                        (*respond)(
+                            makeResponse(response, k200OK)
+                        );
+                    },
+
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
+
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            Json::Value response;
-
-            response["success"] = true;
-
-            response["count"] =
-                static_cast<Json::UInt64>(products.size());
-
-            response["products"] = productList;
-
-            callback(makeResponse(response, k200OK));
         },
 
         {Get}
     );
 
-
-    // Endpoint 3: Retrieve product by ID
+    // Endpoint 3: Retrieve product by ID from PostgreSQL
     app().registerHandler(
         "/products/{1}",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback,
+           ResponseCallback&& callback,
            int productId) {
 
-            auto product = inventory.searchProduct(productId);
+            auto respond =
+                std::make_shared<ResponseCallback>(
+                    std::move(callback)
+                );
 
-            Json::Value response;
+            try {
+                database->getProductByIdAsync(
 
-            if (!product.has_value()) {
+                    productId,
 
-                response["success"] = false;
-                response["message"] = "Product not found";
+                    [respond](
+                        std::optional<DatabaseProduct> product
+                    ) {
+                        if (!product.has_value()) {
 
-                callback(makeResponse(
-                    response, k404NotFound
-                ));
+                            (*respond)(makeErrorResponse(
+                                "Product not found",
+                                k404NotFound
+                            ));
 
-                return;
+                            return;
+                        }
+
+                        Json::Value response;
+
+                        response["success"] = true;
+
+                        response["product"] =
+                            productToJson(*product);
+
+                        (*respond)(
+                            makeResponse(response, k200OK)
+                        );
+                    },
+
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
+
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            response["success"] = true;
-            response["product"] = productToJson(*product);
-
-            callback(makeResponse(response, k200OK));
         },
 
         {Get}
     );
 
-
-    // Endpoint 4: Create product
+    // Endpoint 4: Create product in PostgreSQL
     app().registerHandler(
         "/products",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
+           ResponseCallback&& callback) {
 
             auto json = req->getJsonObject();
 
-            Json::Value response;
-
+            // Validate required fields
             if (
                 !json ||
                 !json->isObject() ||
@@ -283,13 +252,9 @@ int main() {
                 !(*json)["priceInPaise"].isInt64() ||
                 !(*json)["quantity"].isInt()
             ) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Invalid or missing product fields";
-
-                callback(makeResponse(
-                    response, k400BadRequest
+                callback(makeErrorResponse(
+                    "Invalid or missing product fields",
+                    k400BadRequest
                 ));
 
                 return;
@@ -306,71 +271,118 @@ int main() {
             int quantity =
                 (*json)["quantity"].asInt();
 
+            // Remove leading and trailing whitespace
+            const auto first =
+                name.find_first_not_of(" \t\r\n");
+
+            if (first != std::string::npos) {
+
+                const auto last =
+                    name.find_last_not_of(" \t\r\n");
+
+                name = name.substr(
+                    first,
+                    last - first + 1
+                );
+
+            } else {
+                name.clear();
+            }
+
+            // Validate product values
             if (
                 id <= 0 ||
                 name.empty() ||
+                name.size() > 150 ||
+                name.find('\0') != std::string::npos ||
                 price < 0 ||
                 quantity < 0
             ) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Invalid product values";
-
-                callback(makeResponse(
-                    response, k400BadRequest
+                callback(makeErrorResponse(
+                    "Invalid product values",
+                    k400BadRequest
                 ));
 
                 return;
             }
 
-            Product product(id, name, price, quantity);
+            // Preserve callback lifetime
+            auto respond =
+                std::make_shared<ResponseCallback>(
+                    std::move(callback)
+                );
 
-            if (!inventory.addProduct(product)) {
+            try {
+                database->createProductAsync(
 
-                response["success"] = false;
-                response["message"] =
-                    "Product ID already exists";
+                    id,
+                    name,
+                    price,
+                    quantity,
 
-                callback(makeResponse(
-                    response, k409Conflict
-                ));
+                    [respond](
+                        std::optional<DatabaseProduct> product
+                    ) {
+                        // Duplicate product ID
+                        if (!product.has_value()) {
 
-                return;
+                            (*respond)(makeErrorResponse(
+                                "Product ID already exists",
+                                k409Conflict
+                            ));
+
+                            return;
+                        }
+
+                        // Successful product creation
+                        Json::Value response;
+
+                        response["success"] = true;
+
+                        response["message"] =
+                            "Product created successfully";
+
+                        response["product"] =
+                            productToJson(*product);
+
+                        auto httpResponse =
+                            makeResponse(
+                                response,
+                                k201Created
+                            );
+
+                        httpResponse->addHeader(
+                            "Location",
+                            "/products/" +
+                            std::to_string(product->id)
+                        );
+
+                        (*respond)(httpResponse);
+                    },
+
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
+
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            response["success"] = true;
-            response["message"] =
-                "Product created successfully";
-
-            response["product"] = productToJson(product);
-
-            auto httpResponse =
-                makeResponse(response, k201Created);
-
-            httpResponse->addHeader(
-                "Location",
-                "/products/" + std::to_string(id)
-            );
-
-            callback(httpResponse);
         },
 
         {Post}
     );
 
-
-    // Endpoint 5: Place order
+    // Endpoint 5: Place order using PostgreSQL
     app().registerHandler(
         "/orders",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
+           ResponseCallback&& callback) {
 
             auto json = req->getJsonObject();
 
-            Json::Value response;
-
+            // Validate request structure
             if (
                 !json ||
                 !json->isObject() ||
@@ -379,13 +391,9 @@ int main() {
                 !(*json)["productId"].isInt() ||
                 !(*json)["quantity"].isInt()
             ) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Invalid or missing order fields";
-
-                callback(makeResponse(
-                    response, k400BadRequest
+                callback(makeErrorResponse(
+                    "Invalid or missing order fields",
+                    k400BadRequest
                 ));
 
                 return;
@@ -397,360 +405,260 @@ int main() {
             int quantity =
                 (*json)["quantity"].asInt();
 
+            // Validate request values
             if (productId <= 0 || quantity <= 0) {
 
-                response["success"] = false;
-                response["message"] =
-                    "Product ID and quantity must be positive";
-
-                callback(makeResponse(
-                    response, k400BadRequest
+                callback(makeErrorResponse(
+                    "Invalid product ID or quantity",
+                    k400BadRequest
                 ));
 
                 return;
             }
 
-            OrderResult result =
-                inventory.createOrder(productId, quantity);
+            // Preserve callback lifetime
+            auto respond =
+                std::make_shared<ResponseCallback>(
+                    std::move(callback)
+                );
 
-            response["success"] = false;
+            try {
+                database->placeOrderAsync(
 
-            switch (result.error) {
+                    productId,
+                    quantity,
 
-                case OrderError::ProductNotFound:
+                    [respond](Json::Value result) {
 
-                    response["message"] =
-                        "Product not found";
+                        // Successful order
+                        if (result["success"].asBool()) {
 
-                    callback(makeResponse(
-                        response, k404NotFound
-                    ));
+                            (*respond)(makeResponse(
+                                result,
+                                k201Created
+                            ));
 
-                    return;
+                            return;
+                        }
 
-                case OrderError::InvalidQuantity:
+                        // Validate database error response
+                        if (!result["error"].isString()) {
 
-                    response["message"] =
-                        "Invalid quantity";
+                            (*respond)(makeErrorResponse(
+                                "Invalid database response",
+                                k500InternalServerError
+                            ));
 
-                    callback(makeResponse(
-                        response, k400BadRequest
-                    ));
+                            return;
+                        }
 
-                    return;
+                        std::string error =
+                            result["error"].asString();
 
-                case OrderError::InsufficientStock:
+                        HttpStatusCode status =
+                            k500InternalServerError;
 
-                    response["message"] =
-                        "Insufficient stock";
+                        // Map business errors to HTTP status
+                        if (
+                            error == "INVALID_INPUT" ||
+                            error == "AMOUNT_OVERFLOW"
+                        ) {
+                            status = k400BadRequest;
 
-                    response["availableStock"] =
-                        result.remainingStock;
+                        } else if (
+                            error == "PRODUCT_NOT_FOUND"
+                        ) {
+                            status = k404NotFound;
 
-                    callback(makeResponse(
-                        response, k409Conflict
-                    ));
+                        } else if (
+                            error == "INSUFFICIENT_STOCK"
+                        ) {
+                            status = k409Conflict;
 
-                    return;
+                        } else {
 
-                case OrderError::AmountOverflow:
+                            (*respond)(makeErrorResponse(
+                                "Unexpected order processing error",
+                                k500InternalServerError
+                            ));
 
-                    response["message"] =
-                        "Order amount is too large";
+                            return;
+                        }
 
-                    callback(makeResponse(
-                        response, k400BadRequest
-                    ));
+                        (*respond)(makeResponse(
+                            result,
+                            status
+                        ));
+                    },
 
-                    return;
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
 
-                case OrderError::OrderIdExhausted:
-
-                    response["message"] =
-                        "Order ID limit reached";
-
-                    callback(makeResponse(
-                        response, k500InternalServerError
-                    ));
-
-                    return;
-
-                case OrderError::None:
-                    break;
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            response["success"] = true;
-            response["message"] =
-                "Order placed successfully";
-
-            response["order"] =
-                orderToJson(result.order.value());
-
-            response["remainingStock"] =
-                result.remainingStock;
-
-            callback(makeResponse(
-                response, k201Created
-            ));
         },
 
         {Post}
     );
 
-
-    // Endpoint 6: Retrieve order history
+    // Endpoint 6: Retrieve persistent order history
     app().registerHandler(
         "/orders",
 
         [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
+           ResponseCallback&& callback) {
 
-            auto orders = inventory.getAllOrders();
+            auto respond =
+                std::make_shared<ResponseCallback>(
+                    std::move(callback)
+                );
 
-            Json::Value orderList(Json::arrayValue);
+            try {
+                database->getAllOrdersAsync(
 
-            for (const auto& order : orders) {
+                    [respond](Json::Value orders) {
 
-                orderList.append(orderToJson(order));
+                        Json::Value response;
+
+                        response["success"] = true;
+
+                        response["count"] =
+                            static_cast<Json::UInt64>(
+                                orders.size()
+                            );
+
+                        response["orders"] = orders;
+
+                        (*respond)(makeResponse(
+                            response,
+                            k200OK
+                        ));
+                    },
+
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
+
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            Json::Value response;
-
-            response["success"] = true;
-
-            response["count"] =
-                static_cast<Json::UInt64>(orders.size());
-
-            response["orders"] = orderList;
-
-            callback(makeResponse(response, k200OK));
         },
 
         {Get}
     );
 
-
-    // Endpoint 7: Retrieve all warehouses
+    // Endpoint 7: Retrieve all warehouses from PostgreSQL
     app().registerHandler(
         "/warehouses",
-
-        [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
-
-            auto warehouses =
-                warehouseManager.getAllWarehouses();
-
-            Json::Value warehouseList(Json::arrayValue);
-
-            for (const auto& warehouse : warehouses) {
-
-                warehouseList.append(
-                    warehouseToJson(warehouse)
+        [](const HttpRequestPtr& req, ResponseCallback&& callback) {
+            auto respond = std::make_shared<ResponseCallback>(std::move(callback));
+            try {
+                database->getAllWarehousesAsync(
+                    [respond](Json::Value warehouses) {
+                        Json::Value response;
+                        response["success"] = true;
+                        response["count"] = static_cast<Json::UInt64>(warehouses.size());
+                        response["warehouses"] = std::move(warehouses);
+                        (*respond)(makeResponse(response, k200OK));
+                    },
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
                 );
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            Json::Value response;
-
-            response["success"] = true;
-
-            response["count"] =
-                static_cast<Json::UInt64>(warehouses.size());
-
-            response["warehouses"] = warehouseList;
-
-            callback(makeResponse(response, k200OK));
         },
-
         {Get}
     );
-
 
     // Endpoint 8: Retrieve total warehouse stock
     app().registerHandler(
         "/warehouses/stock/{1}",
-
-        [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback,
-           int productId) {
-
-            Json::Value response;
-
+        [](const HttpRequestPtr& req, ResponseCallback&& callback, int productId) {
             if (productId <= 0) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Invalid product ID";
-
-                callback(makeResponse(
-                    response, k400BadRequest
-                ));
-
+                callback(makeErrorResponse("Invalid product ID", k400BadRequest));
                 return;
             }
-
-            int totalStock =
-                warehouseManager.getTotalStock(productId);
-
-            response["success"] = true;
-            response["productId"] = productId;
-            response["totalStock"] = totalStock;
-
-            callback(makeResponse(response, k200OK));
+            auto respond = std::make_shared<ResponseCallback>(std::move(callback));
+            try {
+                database->getWarehouseStockAsync(
+                    productId,
+                    [respond, productId](long long totalStock) {
+                        Json::Value response;
+                        response["success"] = true;
+                        response["productId"] = productId;
+                        response["totalStock"] = static_cast<Json::Int64>(totalStock);
+                        (*respond)(makeResponse(response, k200OK));
+                    },
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
+                );
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
+            }
         },
-
         {Get}
     );
 
-
-    // Endpoint 9: Allocate warehouse inventory
+    // Endpoint 9: Read-only warehouse allocation preview
     app().registerHandler(
         "/warehouses/allocate",
-
-        [](const HttpRequestPtr& req,
-           std::function<void(const HttpResponsePtr&)>&& callback) {
-
+        [](const HttpRequestPtr& req, ResponseCallback&& callback) {
             auto json = req->getJsonObject();
-
-            Json::Value response;
-
-            if (
-                !json ||
-                !json->isObject() ||
+            if (!json || !json->isObject() ||
                 !json->isMember("productId") ||
                 !json->isMember("quantity") ||
                 !(*json)["productId"].isInt() ||
-                !(*json)["quantity"].isInt()
-            ) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Invalid or missing allocation fields";
-
-                callback(makeResponse(
-                    response, k400BadRequest
-                ));
-
+                !(*json)["quantity"].isInt()) {
+                callback(makeErrorResponse("Invalid or missing allocation fields", k400BadRequest));
                 return;
             }
-
-            int productId =
-                (*json)["productId"].asInt();
-
-            int quantity =
-                (*json)["quantity"].asInt();
-
+            int productId = (*json)["productId"].asInt();
+            int quantity = (*json)["quantity"].asInt();
             if (productId <= 0 || quantity <= 0) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Product ID and quantity must be positive";
-
-                callback(makeResponse(
-                    response, k400BadRequest
-                ));
-
+                callback(makeErrorResponse("Invalid product ID or quantity", k400BadRequest));
                 return;
             }
-
-            // Check whether the product exists in warehouses
-            auto warehouses =
-                warehouseManager.getAllWarehouses();
-
-            bool productExists = false;
-
-            for (const auto& warehouse : warehouses) {
-
-                if (
-                    warehouse.stock.find(productId)
-                    != warehouse.stock.end()
-                ) {
-
-                    productExists = true;
-                    break;
-                }
-            }
-
-            if (!productExists) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Product not found in warehouses";
-
-                callback(makeResponse(
-                    response, k404NotFound
-                ));
-
-                return;
-            }
-
-            // Execute atomic warehouse allocation
-            auto allocations =
-                warehouseManager.allocateOrder(
-                    productId,
-                    quantity
+            auto respond = std::make_shared<ResponseCallback>(std::move(callback));
+            try {
+                database->previewAllocationAsync(
+                    productId, quantity,
+                    [respond](Json::Value result) {
+                        if (result["success"].asBool()) {
+                            (*respond)(makeResponse(result, k200OK));
+                            return;
+                        }
+                        if (!result["error"].isString()) {
+                            (*respond)(makeErrorResponse("Invalid database response", k500InternalServerError));
+                            return;
+                        }
+                        const auto error = result["error"].asString();
+                        HttpStatusCode status = k500InternalServerError;
+                        if (error == "INVALID_INPUT") status = k400BadRequest;
+                        else if (error == "PRODUCT_NOT_FOUND") status = k404NotFound;
+                        else if (error == "INSUFFICIENT_STOCK") status = k409Conflict;
+                        else {
+                            (*respond)(makeErrorResponse("Unexpected allocation error", k500InternalServerError));
+                            return;
+                        }
+                        (*respond)(makeResponse(result, status));
+                    },
+                    [respond](std::exception_ptr error) {
+                        handleDatabaseError(*respond);
+                    }
                 );
-
-            if (allocations.empty()) {
-
-                response["success"] = false;
-                response["message"] =
-                    "Insufficient warehouse stock";
-
-                response["availableStock"] =
-                    warehouseManager.getTotalStock(productId);
-
-                callback(makeResponse(
-                    response, k409Conflict
-                ));
-
-                return;
+            } catch (const std::exception&) {
+                handleDatabaseError(*respond);
             }
-
-            Json::Value allocationList(Json::arrayValue);
-
-            long long totalCostScore = 0;
-            int totalAllocated = 0;
-
-            for (const auto& allocation : allocations) {
-
-                allocationList.append(
-                    allocationToJson(allocation)
-                );
-
-                totalAllocated += allocation.quantity;
-
-                totalCostScore +=
-                    1LL * allocation.quantity *
-                    allocation.distance;
-            }
-
-            response["success"] = true;
-            response["message"] =
-                "Warehouse allocation successful";
-
-            response["productId"] = productId;
-            response["requestedQuantity"] = quantity;
-            response["allocatedQuantity"] = totalAllocated;
-
-            response["warehousesUsed"] =
-                static_cast<Json::UInt64>(allocations.size());
-
-            response["totalCostScore"] =
-                static_cast<Json::Int64>(totalCostScore);
-
-            response["costUnit"] = "unit-km";
-
-            response["remainingStock"] =
-                warehouseManager.getTotalStock(productId);
-
-            response["allocations"] = allocationList;
-
-            callback(makeResponse(response, k200OK));
         },
-
         {Post}
     );
-
 
     // Server startup information
     std::cout << "================================\n";
@@ -758,8 +666,11 @@ int main() {
     std::cout << "================================\n";
 
     std::cout << "Server: http://127.0.0.1:8080\n";
+    std::cout << "Storage: PostgreSQL\n";
+    std::cout << "Database pool size: 4\n";
+    std::cout << "HTTP worker threads: 4\n";
 
-    std::cout << "Available endpoints:\n";
+    std::cout << "\nActive endpoints:\n";
 
     std::cout << "GET /health\n";
     std::cout << "GET /products\n";
@@ -770,8 +681,8 @@ int main() {
 
     std::cout << "GET /warehouses\n";
     std::cout << "GET /warehouses/stock/{id}\n";
-    std::cout << "POST /warehouses/allocate\n";
 
+    std::cout << "POST /warehouses/allocate (preview only)\n";
 
     // Start multithreaded HTTP server
     app()

@@ -12,3 +12,21 @@ build-release/
 __pycache__/
 *.pyc
 .venv/
+# Environment and credential files
+.env.*
+!.env.example
+*.pem
+*.key
+.pgpass
+pgpass.conf
+secrets/
+credentials/
+
+# Temporary files
+*.tmp
+*.bak
+
+# CMake generated files
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json

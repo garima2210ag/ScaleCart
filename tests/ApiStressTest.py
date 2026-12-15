@@ -8,295 +8,308 @@ import urllib.error
 
 from concurrent.futures import ThreadPoolExecutor
 
-
-# Stress test configuration
+# Configuration
 BASE_URL = "http://127.0.0.1:8080"
-PRODUCT_ID = 501
+
 INITIAL_STOCK = 100
 TOTAL_REQUESTS = 1000
-WORKER_COUNT = 20
-TIMEOUT = 10
+MAX_WORKERS = 20
+PRICE_IN_PAISE = 10000
 
 
-# Send an HTTP request
-def send_request(path, method="GET", payload=None):
+def api_request(endpoint, method="GET", data=None):
 
-    data = None
+    body = None
 
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
+    if data is not None:
+        body = json.dumps(data).encode("utf-8")
 
     request = urllib.request.Request(
-        BASE_URL + path,
-        data=data,
+        BASE_URL + endpoint,
+        data=body,
         headers={"Content-Type": "application/json"},
         method=method
     )
 
     try:
         with urllib.request.urlopen(
-            request, timeout=TIMEOUT
+            request, timeout=30
         ) as response:
 
             return (
                 response.status,
-                json.loads(response.read().decode("utf-8"))
+                json.loads(response.read().decode())
             )
 
     except urllib.error.HTTPError as error:
 
-        return (
-            error.code,
-            json.loads(error.read().decode("utf-8"))
-        )
+        try:
+            payload = json.loads(error.read().decode())
+        except Exception:
+            payload = {}
 
-
-# Simulate one customer
-def place_order(customer_id):
-
-    start = time.perf_counter()
-
-    try:
-
-        status, response = send_request(
-            "/orders",
-            method="POST",
-            payload={
-                "productId": PRODUCT_ID,
-                "quantity": 1
-            }
-        )
-
-        latency = (time.perf_counter() - start) * 1000
-
-        return {
-            "customerId": customer_id,
-            "status": status,
-            "response": response,
-            "latency": latency
-        }
+        return error.code, payload
 
     except Exception as error:
 
-        latency = (time.perf_counter() - start) * 1000
-
-        return {
-            "customerId": customer_id,
-            "status": 0,
-            "response": {"message": str(error)},
-            "latency": latency
-        }
+        return 0, {"message": str(error)}
 
 
-# Calculate nearest-rank percentile
-def percentile(values, p):
+def require(condition, message):
 
-    sorted_values = sorted(values)
-
-    index = math.ceil(
-        (p / 100) * len(sorted_values)
-    ) - 1
-
-    return sorted_values[max(0, index)]
+    if not condition:
+        raise RuntimeError(message)
 
 
-# Retrieve product stock
-def get_stock():
+def create_test_product():
 
-    status, response = send_request(
-        f"/products/{PRODUCT_ID}"
+    status, response = api_request("/products")
+
+    require(
+        status == 200 and response.get("success"),
+        "Unable to retrieve products"
     )
 
-    if status != 200:
-        raise RuntimeError("Flash sale product not found")
-
-    return response["product"]["quantity"]
-
-
-# Retrieve all recorded orders
-def get_orders():
-
-    status, response = send_request("/orders")
-
-    if status != 200:
-        raise RuntimeError("Unable to retrieve order history")
-
-    return response["orders"]
-
-
-# Main stress test
-def main():
-
-    print("=" * 50)
-    print("       SCALECART HTTP STRESS TEST")
-    print("=" * 50)
-
-    # Verify server availability
-    status, health = send_request("/health")
-
-    if status != 200:
-        print("ERROR: API server is unavailable")
-        return 1
-
-    print("API Server: ONLINE")
-
-    initial_stock = get_stock()
-
-    initial_orders = get_orders()
-
-    initial_order_ids = {
-        order["orderId"]
-        for order in initial_orders
+    existing_ids = {
+        product["id"]
+        for product in response["products"]
     }
 
-    print(f"Product ID: {PRODUCT_ID}")
-    print(f"Initial Stock: {initial_stock}")
-    print(f"Total Requests: {TOTAL_REQUESTS}")
-    print(f"Concurrent Workers: {WORKER_COUNT}")
+    # Use a fresh product for every test run
+    product_id = 501
 
-    # Prevent invalid benchmark runs
-    if initial_stock != INITIAL_STOCK:
+    while product_id in existing_ids:
+        product_id += 1
 
-        print("\nERROR: Expected exactly 100 units.")
-        print("Use a fresh flash sale product.")
-        return 1
+    status, response = api_request(
+        "/products",
+        "POST",
+        {
+            "id": product_id,
+            "name": f"Stress Test Product {product_id}",
+            "priceInPaise": PRICE_IN_PAISE,
+            "quantity": INITIAL_STOCK
+        }
+    )
 
-    print("\nSending concurrent HTTP requests...")
+    require(
+        status == 201 and response.get("success"),
+        f"Product creation failed: {response}"
+    )
+
+    status, response = api_request(
+        f"/warehouses/stock/{product_id}"
+    )
+
+    require(
+        status == 200
+        and response.get("totalStock") == INITIAL_STOCK,
+        "Incorrect initial inventory"
+    )
+
+    return product_id
+
+
+def place_order(product_id):
 
     start = time.perf_counter()
 
-    # Execute concurrent customer requests
+    status, response = api_request(
+        "/orders",
+        "POST",
+        {
+            "productId": product_id,
+            "quantity": 1
+        }
+    )
+
+    latency = (
+        time.perf_counter() - start
+    ) * 1000
+
+    return status, response, latency
+
+
+def percentile(values, percent):
+
+    ordered = sorted(values)
+
+    index = max(
+        0,
+        math.ceil(len(ordered) * percent / 100) - 1
+    )
+
+    return ordered[index]
+
+
+def main():
+
+    print("=" * 60)
+    print(" SCALECART POSTGRESQL CONCURRENT STRESS TEST")
+    print("=" * 60)
+
+    status, response = api_request("/health")
+
+    require(
+        status == 200
+        and response.get("status") == "healthy",
+        "ScaleCart API is unavailable"
+    )
+
+    product_id = create_test_product()
+
+    print(f"Test product ID     : {product_id}")
+    print(f"Initial stock       : {INITIAL_STOCK}")
+    print(f"Total requests      : {TOTAL_REQUESTS}")
+    print(f"Concurrent workers  : {MAX_WORKERS}")
+
+    print("\nStarting concurrent order requests...\n")
+
+    start = time.perf_counter()
+
     with ThreadPoolExecutor(
-        max_workers=WORKER_COUNT
+        max_workers=MAX_WORKERS
     ) as executor:
 
         results = list(
             executor.map(
                 place_order,
-                range(1, TOTAL_REQUESTS + 1)
+                [product_id] * TOTAL_REQUESTS
             )
         )
 
-    duration = time.perf_counter() - start
+    elapsed = time.perf_counter() - start
 
-    # Classify responses
-    successful = []
-    rejected = []
-    unexpected = []
+    successful = [
+        response
+        for status, response, latency in results
+        if status == 201
+        and response.get("success") is True
+    ]
 
-    for result in results:
+    rejected = [
+        response
+        for status, response, latency in results
+        if status == 409
+        and response.get("error") == "INSUFFICIENT_STOCK"
+    ]
 
-        status = result["status"]
-        response = result["response"]
+    unexpected = [
+        (status, response)
+        for status, response, latency in results
+        if not (
+            (
+                status == 201
+                and response.get("success") is True
+            )
+            or
+            (
+                status == 409
+                and response.get("error")
+                == "INSUFFICIENT_STOCK"
+            )
+        )
+    ]
 
-        if (
-            status == 201
-            and response.get("success") is True
-            and isinstance(response.get("order"), dict)
-        ):
+    latencies = [
+        latency
+        for status, response, latency in results
+    ]
 
-            successful.append(result)
+    # Verify persistent inventory
+    status, stock_response = api_request(
+        f"/warehouses/stock/{product_id}"
+    )
 
-        elif (
-            status == 409
-            and response.get("success") is False
-            and response.get("message") == "Insufficient stock"
-        ):
+    require(
+        status == 200 and stock_response.get("success"),
+        "Unable to retrieve final warehouse stock"
+    )
 
-            rejected.append(result)
+    final_stock = stock_response["totalStock"]
 
-        else:
+    status, product_response = api_request(
+        f"/products/{product_id}"
+    )
 
-            unexpected.append(result)
+    require(
+        status == 200 and product_response.get("success"),
+        "Unable to retrieve final product stock"
+    )
 
-    # Retrieve final server state
-    final_stock = get_stock()
-    final_orders = get_orders()
+    product_stock = product_response["product"]["quantity"]
 
-    new_orders = [
-        order for order in final_orders
-        if order["orderId"] not in initial_order_ids
-        and order["productId"] == PRODUCT_ID
+    # Verify persistent order history
+    status, history_response = api_request("/orders")
+
+    require(
+        status == 200 and history_response.get("success"),
+        "Unable to retrieve persistent order history"
+    )
+
+    test_orders = [
+        order
+        for order in history_response["orders"]
+        if order["productId"] == product_id
     ]
 
     order_ids = [
-        result["response"]["order"]["orderId"]
-        for result in successful
+        order["orderId"]
+        for order in test_orders
     ]
 
-    recorded_ids = {
-        order["orderId"]
-        for order in new_orders
-    }
-
-    unique_order_ids = len(set(order_ids))
-
-    total_units_sold = sum(
+    persisted_quantity = sum(
         order["quantity"]
-        for order in new_orders
+        for order in test_orders
+    )
+
+    allocated_quantity = sum(
+        allocation["quantity"]
+        for order in test_orders
+        for allocation in order["allocations"]
+    )
+
+    persisted_revenue = sum(
+        order["totalAmountInPaise"]
+        for order in test_orders
     )
 
     oversold_units = max(
-        0, total_units_sold - initial_stock
+        0,
+        persisted_quantity - INITIAL_STOCK
     )
 
-    # Calculate performance metrics
-    latencies = [
-        result["latency"]
-        for result in results
-    ]
+    # Print results
+    print("=" * 60)
+    print(" ORDER PROCESSING RESULTS")
+    print("=" * 60)
 
-    throughput = TOTAL_REQUESTS / duration
+    print(f"Successful orders   : {len(successful)}")
+    print(f"Rejected orders     : {len(rejected)}")
+    print(f"Unexpected responses: {len(unexpected)}")
+    print(f"Remaining stock     : {final_stock}")
+    print(f"Persisted orders    : {len(test_orders)}")
+    print(f"Unique order IDs    : {len(set(order_ids))}")
+    print(f"Persisted quantity  : {persisted_quantity}")
+    print(f"Allocated quantity  : {allocated_quantity}")
+    print(f"Oversold units      : {oversold_units}")
+    print(f"Revenue (INR)       : {persisted_revenue / 100:.2f}")
 
-    print("\n" + "=" * 50)
-    print("              TEST RESULTS")
-    print("=" * 50)
+    print("\n" + "=" * 60)
+    print(" PERFORMANCE METRICS")
+    print("=" * 60)
 
-    print(f"Total Requests:       {len(results)}")
-    print(f"Successful Orders:    {len(successful)}")
-    print(f"Rejected Orders:      {len(rejected)}")
-    print(f"Unexpected Errors:    {len(unexpected)}")
-    print(f"Remaining Stock:      {final_stock}")
-    print(f"Recorded New Orders:  {len(new_orders)}")
-    print(f"Unique Order IDs:     {unique_order_ids}")
-    print(f"Total Units Sold:     {total_units_sold}")
-    print(f"Oversold Units:       {oversold_units}")
+    print(f"Execution time      : {elapsed:.3f} seconds")
+    print(f"Throughput          : {TOTAL_REQUESTS / elapsed:.2f} req/s")
+    print(f"Average latency     : {statistics.mean(latencies):.2f} ms")
+    print(f"Median latency      : {statistics.median(latencies):.2f} ms")
+    print(f"P95 latency         : {percentile(latencies, 95):.2f} ms")
+    print(f"P99 latency         : {percentile(latencies, 99):.2f} ms")
+    print(f"Minimum latency     : {min(latencies):.2f} ms")
+    print(f"Maximum latency     : {max(latencies):.2f} ms")
 
-    print("\n" + "-" * 50)
-    print("           PERFORMANCE METRICS")
-    print("-" * 50)
-
-    print(f"Execution Time:       {duration:.3f} sec")
-    print(f"Throughput:           {throughput:.2f} requests/sec")
-
-    print(
-        f"Average Latency:      "
-        f"{statistics.mean(latencies):.2f} ms"
-    )
-
-    print(
-        f"Median Latency:       "
-        f"{statistics.median(latencies):.2f} ms"
-    )
-
-    print(
-        f"P95 Latency:          "
-        f"{percentile(latencies, 95):.2f} ms"
-    )
-
-    print(
-        f"P99 Latency:          "
-        f"{percentile(latencies, 99):.2f} ms"
-    )
-
-    print(f"Minimum Latency:      {min(latencies):.2f} ms")
-    print(f"Maximum Latency:      {max(latencies):.2f} ms")
-
-    # Verify correctness and consistency
+    # Automated correctness checks
     checks = {
-
-        "All requests processed":
-            len(results) == TOTAL_REQUESTS,
 
         "Exactly 100 successful orders":
             len(successful) == INITIAL_STOCK,
@@ -304,78 +317,97 @@ def main():
         "Exactly 900 rejected orders":
             len(rejected) == TOTAL_REQUESTS - INITIAL_STOCK,
 
-        "No unexpected errors":
+        "No unexpected responses":
             len(unexpected) == 0,
 
-        "Zero remaining stock":
+        "Final warehouse stock is zero":
             final_stock == 0,
 
-        "Zero overselling":
+        "Product and warehouse stock match":
+            product_stock == final_stock,
+
+        "Exactly 100 persisted orders":
+            len(test_orders) == INITIAL_STOCK,
+
+        "All persisted order IDs are unique":
+            len(set(order_ids)) == len(order_ids),
+
+        "Persisted quantity is correct":
+            persisted_quantity == INITIAL_STOCK,
+
+        "Allocated quantity is correct":
+            allocated_quantity == INITIAL_STOCK,
+
+        "No inventory overselling":
             oversold_units == 0,
 
-        "Correct recorded order count":
-            len(new_orders) == len(successful),
-
-        "Unique order IDs":
-            unique_order_ids == len(successful),
-
-        "Response IDs match recorded orders":
-            set(order_ids) == recorded_ids,
-
         "Inventory conservation":
-            initial_stock == final_stock + total_units_sold,
+            persisted_quantity + final_stock == INITIAL_STOCK,
 
-        "Correct order quantities":
-            all(order["quantity"] == 1 for order in new_orders),
-
-        "All new orders confirmed":
+        "All orders are confirmed":
             all(
                 order["status"] == "CONFIRMED"
-                for order in new_orders
+                for order in test_orders
             ),
 
-        "Globally unique order IDs":
-            len({
-                order["orderId"]
-                for order in final_orders
-            }) == len(final_orders)
+        "Revenue is correct":
+            persisted_revenue
+            == INITIAL_STOCK * PRICE_IN_PAISE,
+
+        "Every order has correct allocations":
+            all(
+                sum(
+                    allocation["quantity"]
+                    for allocation in order["allocations"]
+                ) == order["quantity"]
+                for order in test_orders
+            ),
+
+        "Every order has correct pricing":
+            all(
+                order["unitPriceInPaise"] == PRICE_IN_PAISE
+                and order["totalAmountInPaise"]
+                == order["quantity"] * PRICE_IN_PAISE
+                for order in test_orders
+            )
     }
 
-    print("\n" + "=" * 50)
-    print("          CONSISTENCY VERIFICATION")
-    print("=" * 50)
+    print("\n" + "=" * 60)
+    print(" AUTOMATED VALIDATION")
+    print("=" * 60)
 
-    for name, passed in checks.items():
+    passed = 0
 
-        result = "PASS" if passed else "FAIL"
+    for name, result in checks.items():
 
-        print(f"[{result}] {name}")
+        if result:
+            passed += 1
+
+        print(
+            f"[{'PASS' if result else 'FAIL'}] {name}"
+        )
+
+    print(f"\nChecks passed: {passed}/{len(checks)}")
 
     if unexpected:
 
-        print("\nUnexpected error samples:")
+        print("\nSample unexpected responses:")
 
-        for error in unexpected[:5]:
-            print(error)
+        for item in unexpected[:5]:
+            print(item)
 
-    print("\n" + "=" * 50)
+    if passed == len(checks):
 
-    if all(checks.values()):
-
-        print("ALL CHECKS PASSED!")
-        print("ZERO OVERSELLING UNDER CONCURRENT HTTP LOAD")
-
-        print("=" * 50)
-        return 0
+        print("\nSTRESS TEST PASSED")
 
     else:
 
-        print("STRESS TEST FAILED!")
+        print("\nSTRESS TEST FAILED")
+        raise SystemExit(1)
 
-        print("=" * 50)
-        return 1
+    print(f"\nTest product retained: {product_id}")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
-
+    main()
